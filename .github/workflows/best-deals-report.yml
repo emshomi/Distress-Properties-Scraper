@@ -3,8 +3,8 @@ name: Best Deals Report
 # Weekly "best of the best" investor report, emailed to ALERT_EMAIL_TO only
 # (internal; property-level detail never goes to anyone else).
 #
-# Weekly: Wednesday, after the Monday eCRV load + AVM rebuild and Tuesday's
-# scraper runs. On demand: Actions -> Best Deals Report -> Run workflow, with
+# Weekly: Tuesday morning, the day after the Monday eCRV file is loaded and
+# the AVM rebuild has finished (decided 2026-12-02; was Wednesday). On demand: Actions -> Best Deals Report -> Run workflow, with
 # an optional county (e.g. hennepin) and list size.
 on:
   workflow_dispatch:
@@ -22,8 +22,8 @@ on:
         required: false
         default: '0'
   schedule:
-    # 13:00 UTC = 7am Central (standard) / 8am Central (DST). Wednesdays.
-    - cron: '0 13 * * 3'
+    # 13:00 UTC = 7am Central (standard) / 8am Central (DST). Tuesdays.
+    - cron: '0 13 * * 2'
 
 jobs:
   best-deals:
