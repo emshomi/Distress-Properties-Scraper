@@ -47,6 +47,10 @@ building fields largely empty, so there is nothing to gain.
 
 === SAFETY ===
   * Only non-empty MnGeo values are written.
+  * The assessed value (emv_total / emv_land / emv_building) is written ONLY
+    together with its assessment year (mkt_year -> emv_year), and only when
+    that year is the same as or newer than the stored one. See
+    _build_update_record and trg_parcels_keep_newer_assessment.
   * year_built / property_type are filled ONLY when the existing row is empty
     (never overwrite an authoritative value already present).
   * One-match-only rule for address matching prevents wrong-parcel writes.
@@ -67,10 +71,19 @@ from src.utils.errors import SourceUnavailableError
 from src.utils.logger import logger
 
 
-# ArcGIS feature layer 1 = the parcel polygons with attributes.
+# ArcGIS feature layer 0 = "Open Parcels In Minnesota", the parcel polygons.
+#
+# CHANGED 2026-12-02: was layer 1. MnGeo reorganised the service; layer 1 is
+# now "Open Parcels Metadata Layer" (one row per county: countyfips,
+# countyname, rundate, acqdate) with no county_pin / co_name / emv_total. Every
+# query against it returned HTTP 400 "Failed to execute query", _query raised
+# SourceUnavailableError, fetch() logged "MnGeo PIN batch failed; continuing"
+# per batch, and the run wrote NOTHING for hennepin, ramsey, washington or
+# dakota. Verified in a browser the same day: layer 0 returns 478 Holly Ave
+# (ramsey 012823240161) with emv_total 1,031,900, mkt_year 2025.
 _MNGEO_QUERY = (
     "https://enterprise.gisdata.mn.gov/aghost/rest/services/"
-    "us_mn_state_mngeo/plan_parcels_open/MapServer/1/query"
+    "us_mn_state_mngeo/plan_parcels_open/MapServer/0/query"
 )
 
 # core.parcels county_code -> MnGeo co_name, for the PIN-matched counties.
@@ -89,7 +102,7 @@ _OUT_FIELDS = ",".join([
     "county_pin", "anumber", "st_name",
     "year_built", "fin_sq_ft", "acres_poly",
     "sale_date", "sale_value",
-    "emv_land", "emv_bldg", "emv_total",
+    "emv_land", "emv_bldg", "emv_total", "mkt_year",
     "total_tax", "spec_asses",
     "num_units", "useclass1", "school_dst", "homestead",
     "dwell_type", "home_style",
@@ -147,11 +160,53 @@ def _build_update_record(a: dict[str, Any], existing: dict[str, Any] | None) -> 
         except (ValueError, TypeError):
             pass
 
-    # Assessor value split + tax.
+    # Assessed value -- WRITTEN ONLY WITH ITS YEAR (2026-12-02).
+    #
+    # This loop used to write emv_total / emv_land / emv_building and never
+    # emv_year. MnGeo carries the CURRENT assessment (ramsey: mkt_year 2025)
+    # while ramsey_parcels writes the county's own feed, frozen at EMVYear
+    # 2021. Each run overwrote the other's value under the same year label:
+    # 478 Holly Ave read $1,031,900 on 2026-11-23 and $811,000 on 2026-12-02,
+    # every one of the 19 distress-linked ramsey parcels moved (median -21.5%),
+    # and the weekly report reranked on it with nothing saying why.
+    #
+    # Now the value travels with mkt_year -> emv_year, and is written only
+    # when that year is the same as or newer than the stored one. A value
+    # with no year is not written: nothing could then tell it from a stale
+    # one, which is the defect being removed. The database enforces the same
+    # rule for every writer (trg_parcels_keep_newer_assessment, added the
+    # same day), so the weekly ramsey reload can no longer undo this.
+    #
+    # Land + building are written only when they add up to the total, the
+    # same reconciliation rule ramsey_parcels applies.
+    mkt_year = None
+    try:
+        y = int(a.get("mkt_year"))
+        if 1990 <= y <= date.today().year + 1:
+            mkt_year = y
+    except (TypeError, ValueError):
+        pass
+    stored_year = existing.get("emv_year")
+    try:
+        stored_year = int(stored_year) if stored_year is not None else None
+    except (TypeError, ValueError):
+        stored_year = None
+    total = a.get("emv_total")
+    if (mkt_year is not None and total not in (None, 0, "")
+            and (stored_year is None or mkt_year >= stored_year)):
+        rec["emv_total"] = total
+        rec["emv_year"] = mkt_year
+        land, bldg = a.get("emv_land"), a.get("emv_bldg")
+        try:
+            if land is not None and bldg is not None and \
+                    float(land) + float(bldg) == float(total):
+                rec["emv_land"] = land
+                rec["emv_building"] = bldg
+        except (TypeError, ValueError):
+            pass
+
+    # Tax (no assessment-year coupling; MnGeo tax_year is current).
     for src_field, col in (
-        ("emv_land", "emv_land"),
-        ("emv_bldg", "emv_building"),
-        ("emv_total", "emv_total"),
         ("total_tax", "annual_tax"),
         ("spec_asses", "special_assessments"),
     ):
@@ -356,8 +411,9 @@ class ParcelEnrichScraper(BaseScraper[dict[str, Any], dict[str, Any]]):
 
         # 2. Pull existing values for those parcels (chunked IN queries) so we
         #    can honor non-overwrite rules and (for Dakota) match by address.
-        cols = ("parcel_id,year_built,property_type,estimated_market_value"
-                + (",address" if with_address else ""))
+        # emv_year ADDED 2026-12-02: _build_update_record compares against it.
+        cols = ("parcel_id,year_built,property_type,estimated_market_value,"
+                "emv_year" + (",address" if with_address else ""))
         by_id: dict[str, dict[str, Any]] = {}
         for j in range(0, len(target_ids), 300):
             chunk = target_ids[j:j + 300]
