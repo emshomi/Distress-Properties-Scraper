@@ -171,7 +171,7 @@ def _build_update_record(a: dict[str, Any], existing: dict[str, Any] | None) -> 
     # and the weekly report reranked on it with nothing saying why.
     #
     # Now the value travels with mkt_year -> emv_year, and is written only
-    # when that year is the same as or newer than the stored one. A value
+    # when a year is already stored and MnGeo's is the same or newer. A value
     # with no year is not written: nothing could then tell it from a stale
     # one, which is the defect being removed. The database enforces the same
     # rule for every writer (trg_parcels_keep_newer_assessment, added the
@@ -192,8 +192,15 @@ def _build_update_record(a: dict[str, Any], existing: dict[str, Any] | None) -> 
     except (TypeError, ValueError):
         stored_year = None
     total = a.get("emv_total")
+    # NO STORED YEAR -> NO WRITE (2026-12-02, measured before shipping).
+    # Of the distress-linked targets, hennepin 5,749 and washington 272 carry
+    # emv_year NULL: their own loaders write a current county value and no
+    # year. Treating "no year" as "older" would overwrite ~6,000 parcels with
+    # MnGeo's figure and start the same two-writer fight there that this fix
+    # ends for ramsey. Only a value whose year is KNOWN to be older is
+    # replaced -- ramsey's 895 at EMVYear 2021.
     if (mkt_year is not None and total not in (None, 0, "")
-            and (stored_year is None or mkt_year >= stored_year)):
+            and stored_year is not None and mkt_year >= stored_year):
         rec["emv_total"] = total
         rec["emv_year"] = mkt_year
         land, bldg = a.get("emv_land"), a.get("emv_bldg")
