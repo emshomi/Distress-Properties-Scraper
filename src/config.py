@@ -172,6 +172,14 @@ class Settings(BaseSettings):
         description="Verified Resend sender, e.g. noreply@govire.com",
     )
 
+    # ADDED 2026-12-06 (Task 277). Where staff alerts go the moment an owner
+    # signs up, raises a hand or self-reports (src/services/admin_alerts.py).
+    # Unset -> admin_alerts falls back to emshomi@gmail.com.
+    alert_email_to: str | None = Field(
+        default=None,
+        description="Staff inbox for instant seller alerts",
+    )
+
     # ----- Scraper toggles -----
 
     scraper_mpls_311_enabled: bool = Field(default=True)
