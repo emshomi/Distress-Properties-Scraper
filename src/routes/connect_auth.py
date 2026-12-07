@@ -364,7 +364,7 @@ def verify_link(token: str) -> Optional[dict[str, Any]]:
         with pg() as cur:
             cur.execute(
                 """
-                SELECT id, login_token_expires_at
+                SELECT id, login_token_expires_at, email_verified
                 FROM marketplace.owners
                 WHERE login_token_hash = %s
                 LIMIT 1
@@ -395,7 +395,10 @@ def verify_link(token: str) -> Optional[dict[str, Any]]:
                  _now() + timedelta(days=_SESSION_TTL_DAYS),
                  row["id"]),
             )
-            return {"owner_id": str(row["id"]), "session_token": session}
+            # first_signin: this is the owner's first verified sign-in (a new
+            # sign-up). connect_verify uses it to alert staff (Task 277).
+            return {"owner_id": str(row["id"]), "session_token": session,
+                    "first_signin": not bool(row.get("email_verified"))}
     except Exception as e:
         logger.error("connect: verify FAILED",
                      error_type=type(e).__name__, error=str(e)[:800])
@@ -458,6 +461,13 @@ def create_listing(owner_id: str, fields: dict[str, Any]) -> Optional[str]:
     price. And nobody photographs a house they are ashamed of.
     """
     allowed = (
+        # county_code ADDED 2026-12-06 (Task 277). It was never in this list
+        # and raise-hand never sent it, so EVERY listing was written with
+        # county_code NULL -- the root cause noted 2026-09-18 and still live
+        # (listing on 8115 109th Pl N, Champlin, 2026-10-01). Parcel ids are
+        # not unique statewide, so a listing without its county cannot be
+        # joined back to its property reliably.
+        "county_code",
         "parcel_id", "status", "occupancy", "condition", "primary_need",
         "leaseback_interest", "buyback_interest", "earliest_close_date",
         "preferred_close_date", "contact_preference", "contact_restrictions",
