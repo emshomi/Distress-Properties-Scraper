@@ -1,0 +1,60 @@
+name: Owner Projection (Washington, Dakota, Carver, Scott)
+# ADDED 2026-12-07 (Task 291). Copies owner / taxpayer name + mailing address
+# from core.parcels.raw_data into core.owners for the four metro counties whose
+# parcel loaders keep owners in raw_data but never wrote core.owners. Without
+# it, 11 of 21 metro postcard candidates on 2026-12-07 had no mailing address.
+#
+# Weekly, Monday morning, so Tuesday's best-deals report and postcard list see
+# fresh owners. Manual runs default to DRY RUN (prints samples, writes nothing)
+# -- set dry_run to 0 to write. A scheduled run supplies no inputs, so it
+# writes.
+on:
+  workflow_dispatch:
+    inputs:
+      counties:
+        description: 'Comma list (blank = washington,dakota,carver,scott)'
+        required: false
+        default: ''
+      dry_run:
+        description: '1 = print samples only, write nothing. 0 = write.'
+        required: false
+        default: '1'
+      max_rows:
+        description: 'Cap per county for a quick check (blank = all)'
+        required: false
+        default: ''
+  schedule:
+    # 14:17 UTC Monday = 8:17am Central (standard). Off the hour on purpose.
+    - cron: '17 14 * * 1'
+jobs:
+  project:
+    name: Project owners into core.owners
+    runs-on: ubuntu-latest
+    # ~370K parcels read in 1000-row pages (JSON fields only) + ~740 upserts.
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run owner projection
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ENVIRONMENT: production
+          LOG_LEVEL: INFO
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+          GEOCODING_ENABLED: 'true'
+          GEOCODING_CACHE_DAYS: '30'
+          NOMINATIM_USER_AGENT: ${{ secrets.NOMINATIM_USER_AGENT }}
+          MAPBOX_TOKEN: ${{ secrets.MAPBOX_TOKEN }}
+          SCHEDULER_TIMEZONE: America/Chicago
+        run: |
+          python -m scripts.run_owner_projection "${{ inputs.counties }}" "${{ inputs.dry_run }}" "${{ inputs.max_rows }}"
