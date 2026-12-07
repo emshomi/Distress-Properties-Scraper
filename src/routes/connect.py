@@ -72,6 +72,7 @@ from typing import Any, Optional
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Body,
     File,
     Form,
@@ -109,6 +110,11 @@ from src.routes.connect_auth import (
     verify_link,
     withdraw_listing,
     withdraw_self_report,
+)
+from src.services.admin_alerts import (
+    notify_new_owner,
+    notify_raise_hand,
+    notify_self_report,
 )
 from src.utils.errors import success_envelope
 from src.utils.logger import logger
@@ -745,6 +751,7 @@ async def connect_request_link(
     summary="Exchange a one-time link for a session",
 )
 async def connect_verify(
+    background: BackgroundTasks,
     token: str = Query(..., min_length=20, max_length=200),
 ) -> dict[str, Any]:
     session = verify_link(token)
@@ -756,6 +763,10 @@ async def connect_verify(
                 "new one — it takes a moment."
             )},
         )
+    # Staff alert on a NEW owner's first sign-in (Task 277). Runs after the
+    # response is sent; cannot slow or break the sign-in.
+    if session.get("first_signin"):
+        background.add_task(notify_new_owner, session["owner_id"])
     return success_envelope({
         "session_token": session["session_token"],
         "expires_in_days": 30,
@@ -913,6 +924,7 @@ _SELF_REPORT_SITUATIONS = {"sheriff_sale", "behind_mortgage", "behind_taxes", "o
     summary="Owner tells us about a property we do not hold",
 )
 async def connect_self_report(
+    background: BackgroundTasks,
     x_connect_session: Optional[str] = Header(default=None, alias="X-Connect-Session"),
     address: str = Body(..., min_length=4, max_length=200),
     city: str = Body(..., min_length=2, max_length=60),
@@ -993,6 +1005,8 @@ async def connect_self_report(
 
     logger.info("connect self-report created", county=county.strip().lower(),
                 situation=situation)
+    # Staff alert (Task 277) -- after the response, never blocks the owner.
+    background.add_task(notify_self_report, report_id)
     return success_envelope({
         "id": report_id,
         "review_status": "pending",
@@ -1455,6 +1469,7 @@ async def connect_delete_listing_photo(
     summary="Owner signals they would consider offers",
 )
 async def connect_raise_hand(
+    background: BackgroundTasks,
     x_connect_session: Optional[str] = Header(default=None, alias="X-Connect-Session"),
     parcel_id: str = Body(...),
     county: str = Body(...),
@@ -1727,6 +1742,9 @@ async def connect_raise_hand(
 
     row: dict[str, Any] = {
         "parcel_id": parcel_id,
+        # ADDED 2026-12-06 (Task 277): never written before, so every listing
+        # had county_code NULL. See create_listing's allow-list.
+        "county_code": county,
         "user_id": owner_id,
         "status": "active",
         "occupancy": occupancy,
@@ -1773,6 +1791,12 @@ async def connect_raise_hand(
 
     logger.info("raise-hand created", county=county,
                 verified=verified or "unchanged", basis=check_basis)
+
+    # Staff alert (Task 277): the moment an owner raises a hand, Govire
+    # staff get the property, the deal numbers and the owner's contact so it
+    # can go to investors the same day. Background task -- runs after the
+    # response, cannot slow or break the owner's save.
+    background.add_task(notify_raise_hand, listing_id, county)
 
     # Confirmation email. AFTER the listing is committed and deliberately
     # unable to affect what the owner is told: the listing_id above is the
